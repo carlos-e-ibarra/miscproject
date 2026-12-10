@@ -1,7 +1,7 @@
 # Usage Meter: floating widget + tray icon. Reads usage.json beside this file; only writes settings.json.
 param([string]$Shot, [switch]$Slim, [string]$Data, [int]$Frame = 1)
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms, System.Drawing
-Add-Type -Namespace UM -Name Win -MemberDefinition '[DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h,int i);[DllImport("user32.dll")] public static extern int SetWindowLong(IntPtr h,int i,int v);[DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr h);'
+Add-Type -Namespace UM -Name Win -MemberDefinition '[DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h,int i);[DllImport("user32.dll")] public static extern int SetWindowLong(IntPtr h,int i,int v);[DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr h);[DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int w,int t,uint f);'
 . "$PSScriptRoot\lib.ps1"
 . "$PSScriptRoot\pet.ps1"
 
@@ -119,6 +119,8 @@ function Send-Alerts($v) {
   }
 }
 
+# Windows can drop a window behind others: go back on top without taking focus (flags: keep size, position, focus).
+function Set-OnTop { $h = (New-Object Windows.Interop.WindowInteropHelper $win).Handle; if ($h -ne [IntPtr]::Zero) { [void][UM.Win]::SetWindowPos($h, [IntPtr](-1), 0, 0, 0, 0, 0x13) } }
 $script:last = $null; $script:misses = 0
 function Update-All {
   $u = Read-Usage $dataFile
@@ -146,6 +148,6 @@ $win.add_Loaded({
 $win.add_Closed({ $tray.Visible = $false; $tray.Dispose() })
 
 Update-All; $tray.Visible = $true
-$timer = New-Object Windows.Threading.DispatcherTimer; $timer.Interval = [TimeSpan]::FromSeconds(5); $timer.add_Tick({ try { Update-All } catch {} }); $timer.Start()
+$timer = New-Object Windows.Threading.DispatcherTimer; $timer.Interval = [TimeSpan]::FromSeconds(5); $timer.add_Tick({ try { Update-All; Set-OnTop } catch {} }); $timer.Start()
 $petTimer = New-Object Windows.Threading.DispatcherTimer; $petTimer.Interval = [TimeSpan]::FromMilliseconds(300); $petTimer.add_Tick({ try { $script:petFrame++; Show-Pet } catch {} }); $petTimer.Start()
 [void]$win.ShowDialog()
