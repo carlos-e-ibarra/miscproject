@@ -1,0 +1,5 @@
+# Personal data and settings stay on this PC
+usage.json
+usage.*.tmp
+settings.json
+*.lnk
