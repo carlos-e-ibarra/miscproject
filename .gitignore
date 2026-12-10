@@ -2,4 +2,5 @@
 usage.json
 usage.*.tmp
 settings.json
+refresh.*
 *.lnk

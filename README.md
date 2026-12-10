@@ -14,7 +14,9 @@ A small Windows widget that shows how much of your Claude plan you have used, wi
 1. A Claude Code mod (`mod/usage-meter`) reads the usage numbers Claude Code already receives with each reply. It shows them above the prompt and saves them to `usage.json`.
 2. The widget (`widget.ps1`) reads that file and draws the pet, the numbers and a tray icon.
 
-It needs no login and makes no network requests.
+Click the pet to refresh: the mod asks the Claude app for your current numbers. This needs a Claude Code session open in the desktop app.
+
+It needs no login of its own and never contacts the internet directly.
 
 ## Files
 

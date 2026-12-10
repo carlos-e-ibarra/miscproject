@@ -1,7 +1,7 @@
 # Usage Meter: floating widget + tray icon. Reads usage.json beside this file; only writes settings.json.
 param([string]$Shot, [switch]$Slim, [string]$Data, [int]$Frame = 1)
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms, System.Drawing
-Add-Type -Namespace UM -Name Win -MemberDefinition '[DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h,int i);[DllImport("user32.dll")] public static extern int SetWindowLong(IntPtr h,int i,int v);[DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr h);'
+Add-Type -Namespace UM -Name Win -MemberDefinition '[DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h,int i);[DllImport("user32.dll")] public static extern int SetWindowLong(IntPtr h,int i,int v);[DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr h);[DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int w,int t,uint f);'
 . "$PSScriptRoot\lib.ps1"
 . "$PSScriptRoot\pet.ps1"
 
@@ -78,6 +78,24 @@ function Show-Pet {
     [Windows.Controls.Canvas]::SetLeft($q, $m.Index * $px); [Windows.Controls.Canvas]::SetTop($q, $y * $px); [void]$pet.Children.Add($q) } }
 }
 
+# Petting asks the mod for fresh numbers, then waits up to 15 seconds for them.
+$script:asked = $null; $script:note = ""; $script:noteUntil = [datetime]::MinValue
+function Request-Refresh {
+  if ($script:asked) { return }
+  try { [IO.File]::WriteAllText("$PSScriptRoot\refresh.request", ""); $script:asked = [DateTimeOffset]::Now; $script:note = "refreshing..."; $script:noteUntil = [datetime]::Now.AddSeconds(20); Update-All } catch {}
+}
+function Step-Refresh($u) {
+  if (-not $script:asked) { return }
+  if ($u.ok -and $u.t -gt $script:asked) { $script:note = "fresh!" }
+  elseif (([DateTimeOffset]::Now - $script:asked).TotalSeconds -gt 15) { $script:note = "open Claude Code to refresh"; Remove-Item -LiteralPath "$PSScriptRoot\refresh.request" -ErrorAction SilentlyContinue }
+  else { return }
+  $script:asked = $null; $script:noteUntil = [datetime]::Now.AddSeconds(4)
+}
+function Show-Note {
+  if (-not $script:note -or [datetime]::Now -gt $script:noteUntil) { return }
+  if ($set.slim) { [void]$body.Children[0].Children.Add((New-Text "   $script:note" "#FFFF9EBF" 12)) } else { [void]$body.Children.Add((New-Text $script:note "#FFFF9EBF" 11)) }
+}
+
 if ($Shot) {
   $sv = Get-View (Read-Usage $dataFile) ([DateTimeOffset]::Now); $script:mood = Get-Mood $sv; $script:petFrame = $Frame; Show-Pet
   Show-View (Get-View (Read-Usage $dataFile) ([DateTimeOffset]::Now))
@@ -119,12 +137,14 @@ function Send-Alerts($v) {
   }
 }
 
+# Windows can drop a window behind others: go back on top without taking focus (flags: keep size, position, focus).
+function Set-OnTop { $h = (New-Object Windows.Interop.WindowInteropHelper $win).Handle; if ($h -ne [IntPtr]::Zero) { [void][UM.Win]::SetWindowPos($h, [IntPtr](-1), 0, 0, 0, 0, 0x13) } }
 $script:last = $null; $script:misses = 0
 function Update-All {
   $u = Read-Usage $dataFile
   # A read can land mid-write: keep the last good reading for a few tries.
   if ($u.ok) { $script:last = $u; $script:misses = 0 } else { $script:misses++; if ($script:last -and $script:misses -lt 4) { $u = $script:last } }
-  $v = Get-View $u ([DateTimeOffset]::Now); $script:mood = Get-Mood $v; Show-View $v; Show-Pet; Set-Tray $v; Send-Alerts $v
+  $v = Get-View $u ([DateTimeOffset]::Now); $script:mood = Get-Mood $v; Step-Refresh $u; Show-View $v; Show-Note; Show-Pet; Set-Tray $v; Send-Alerts $v
 }
 function Switch-Size { $set.slim = -not $set.slim; $mSize.Text = $(if ($set.slim) { 'Full view' } else { 'Slim view' }); Save-Settings; Update-All }
 
@@ -137,7 +157,15 @@ $mExit = $menu.Items.Add('Exit'); $mExit.add_Click({ $win.Close() })
 $tray.ContextMenuStrip = $menu
 
 function Move-Home { $a = [Windows.SystemParameters]::WorkArea; $win.UpdateLayout(); $win.Left = $a.Right - $win.ActualWidth - 12; $win.Top = $a.Bottom - $win.ActualHeight - 12; $set.left = $win.Left; $set.top = $win.Top }
-$win.add_MouseLeftButtonDown({ param($s, $e) if ($e.ClickCount -eq 2) { Switch-Size } else { $l0 = $win.Left; $t0 = $win.Top; try { $win.DragMove() } catch {}; if ($win.Left -eq $l0 -and $win.Top -eq $t0) { $script:lovedUntil = [datetime]::Now.AddSeconds(2) }; $set.left = $win.Left; $set.top = $win.Top; Save-Settings } })
+# A double-click waits a moment, in case a third click makes it a flip.
+$sizeTimer = New-Object Windows.Threading.DispatcherTimer; $sizeTimer.Interval = [TimeSpan]::FromMilliseconds([Windows.Forms.SystemInformation]::DoubleClickTime); $sizeTimer.add_Tick({ $sizeTimer.Stop(); Switch-Size })
+$spin = New-Object Windows.Media.RotateTransform; $pet.RenderTransformOrigin = "0.5,0.5"; $pet.RenderTransform = $spin
+function Start-Flip {
+  $a = New-Object Windows.Media.Animation.DoubleAnimation; $a.From = 0; $a.To = 360; $a.Duration = [Windows.Duration][TimeSpan]::FromMilliseconds(700)
+  $a.EasingFunction = New-Object Windows.Media.Animation.QuadraticEase; $a.EasingFunction.EasingMode = "EaseInOut"
+  $spin.BeginAnimation([Windows.Media.RotateTransform]::AngleProperty, $a)
+}
+$win.add_MouseLeftButtonDown({ param($s, $e) if ($e.ClickCount % 3 -eq 0) { $sizeTimer.Stop(); Start-Flip } elseif ($e.ClickCount % 3 -eq 2) { $sizeTimer.Start() } else { $l0 = $win.Left; $t0 = $win.Top; try { $win.DragMove() } catch {}; if ($win.Left -eq $l0 -and $win.Top -eq $t0) { $script:lovedUntil = [datetime]::Now.AddSeconds(2); Request-Refresh }; $set.left = $win.Left; $set.top = $win.Top; Save-Settings } })
 $win.add_SourceInitialized({ Set-ClickThrough })
 $win.add_Loaded({
   $l = [Windows.SystemParameters]::VirtualScreenLeft; $t = [Windows.SystemParameters]::VirtualScreenTop
@@ -146,6 +174,6 @@ $win.add_Loaded({
 $win.add_Closed({ $tray.Visible = $false; $tray.Dispose() })
 
 Update-All; $tray.Visible = $true
-$timer = New-Object Windows.Threading.DispatcherTimer; $timer.Interval = [TimeSpan]::FromSeconds(5); $timer.add_Tick({ try { Update-All } catch {} }); $timer.Start()
-$petTimer = New-Object Windows.Threading.DispatcherTimer; $petTimer.Interval = [TimeSpan]::FromMilliseconds(300); $petTimer.add_Tick({ try { $script:petFrame++; Show-Pet } catch {} }); $petTimer.Start()
+$timer = New-Object Windows.Threading.DispatcherTimer; $timer.Interval = [TimeSpan]::FromSeconds(5); $timer.add_Tick({ try { Update-All; Set-OnTop } catch {} }); $timer.Start()
+$petTimer = New-Object Windows.Threading.DispatcherTimer; $petTimer.Interval = [TimeSpan]::FromMilliseconds(300); $petTimer.add_Tick({ try { $script:petFrame++; Show-Pet; if ($script:asked -and $script:petFrame % 3 -eq 0) { Update-All } } catch {} }); $petTimer.Start()
 [void]$win.ShowDialog()
